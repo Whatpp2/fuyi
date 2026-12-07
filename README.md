@@ -4,7 +4,6 @@
 
 Windows 10/11 · Python 3.11+ · 离线可用的语音识别
 
-<p align="center"><img src="docs/screenshots/overlay.png" width="720"></p>
 
 ## 功能
 
@@ -38,7 +37,19 @@ Windows 10/11 · Python 3.11+ · 离线可用的语音识别
 
 ## 截图
 
-界面截图等作者提供后再补（仓库暂不放图片）。
+实机演示（作者提供）：
+
+| 截图翻译：框选出英文评价，悬浮窗直接给中文 | 语音翻译：系统声音 / 麦克风，原文译文都可朗读 |
+|---|---|
+| ![](docs/screenshots/translate-result.jpg) | ![](docs/screenshots/overlay-voice.jpg) |
+
+| 框选区域 | 托盘菜单（所有功能入口） |
+|---|---|
+| ![](docs/screenshots/capture-select.jpg) | ![](docs/screenshots/tray-menu.jpg) |
+
+| 设置 · 合成方式与 RVC 变声 | 设置 · 语音识别与实时字幕 | 设置 · 游戏贴字与热词表 |
+|---|---|---|
+| ![](docs/screenshots/settings-tts.jpg) | ![](docs/screenshots/settings-voice.jpg) | ![](docs/screenshots/settings-game.jpg) |
 
 ## 隐私
 
@@ -75,7 +86,7 @@ app/            主程序（overlay / voice / speech / subtitle / game / setting
 scripts/        图标生成、打安装包
 installer/      安装程序源码
 docs/           架构说明与截图
-assets/         fuyi.ico / fuyi-256.png
+assets/         fuyi.ico
 ```
 
 ## 许可

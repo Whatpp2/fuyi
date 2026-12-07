@@ -29,5 +29,4 @@ installer/payload.zip
 
 *.spec
 
-docs/screenshots/
 assets/*.png
