@@ -26,3 +26,5 @@ settings.json
 Thumbs.db
 
 installer/payload.zip
+
+*.spec
