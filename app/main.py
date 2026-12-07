@@ -89,6 +89,7 @@ class Fuyi(QObject):
         self.app = app
         self.cfg = config.load_settings()
         self.overlay = Overlay(self.cfg)
+        self.overlay.tts.progress.connect(self.overlay.show_note)
         self.overlay.hide()
         self._selector: RegionSelector | None = None
         self._game_selector: RegionSelector | None = None

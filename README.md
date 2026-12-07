@@ -24,6 +24,13 @@ Windows 10/11 · Python 3.11+ · 离线可用的语音识别
 
 > GPU 加速（可选）：先按 [pytorch.org](https://pytorch.org) 的 CUDA 12.6 安装命令装 torch，再装 `requirements.txt` 其余依赖。CPU 也能用，只是 RVC 每句 5–10 秒、Whisper 稍慢。
 
+> **首次使用会自动下载模型**（安装包只带源码，约 12 MB）：
+> - 语音识别：`faster-whisper small`（约 484 MB，可换 tiny/base）
+> - 本地合成（Piper）：第一次选「本地合成」时自动下 `zh_CN-huayan-x_low`（约 20 MB）
+> - RVC 变声：第一次用时自动下 `ContentVec`（约 361 MB，2 分钟左右）
+>
+> 都走 `hf-mirror.com`，只下一次；你自己的 RVC 音色 `.pth/.index` 和 Piper `.onnx` 仍需在设置里手动导入（属于个人文件，不随安装包分发）。
+
 ## 默认热键（设置里都能改，最多 2 键）
 
 | 功能 | 热键 |

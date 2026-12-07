@@ -63,6 +63,14 @@ def voices_dir() -> Path:
     return d
 
 
+
+PIPER_DEFAULT = {"zh": "zh_CN-huayan-x_low", "en": "en_US-lessac-medium"}
+PIPER_DOWNLOAD = {
+    "zh_CN-huayan-x_low": "zh/zh_CN/huayan/x_low/zh_CN-huayan-x_low",
+    "zh_CN-huayan-medium": "zh/zh_CN/huayan/medium/zh_CN-huayan-medium",
+    "en_US-lessac-medium": "en/en_US/lessac/medium/en_US-lessac-medium",
+}
+
 def _tts_tmp(name: str) -> Path:
     d = data_dir() / "tts"
     d.mkdir(parents=True, exist_ok=True)
@@ -316,6 +324,7 @@ class TtsEngine(QObject):
     """对外只暴露 speak(text, lang_hint) / stop()。"""
 
     failed = Signal(str)
+    progress = Signal(str)  # 首次自动下载模型时的进度提示（只改状态行）
     _fileReady = Signal(str)
     _sysRequested = Signal(str)
 
@@ -526,12 +535,38 @@ class TtsEngine(QObject):
             self._piper_cache[stem] = v
             return v
 
+    def _ensure_piper(self, stem: str):
+        """本地 Piper 音色缺失时按语言自动下载（安装版首次用本地合成会走这里）。"""
+        voices_dir().mkdir(parents=True, exist_ok=True)
+        if (voices_dir() / f"{stem}.onnx").exists() and (voices_dir() / f"{stem}.onnx.json").exists():
+            return
+        lang = "zh" if ("zh" in stem.lower() or "huayan" in stem.lower()) else "en"
+        target = PIPER_DEFAULT.get(lang, "")
+        if (voices_dir() / f"{target}.onnx").exists():
+            return
+        repo_path = PIPER_DOWNLOAD.get(stem) or PIPER_DOWNLOAD.get(target)
+        if not repo_path:
+            raise RuntimeError(
+                f"本地没有 Piper 音色：{stem}；请到「选择声音 → 导入声音模型」导入 .onnx"
+            )
+        base = f"https://hf-mirror.com/rhasspy/piper-voices/resolve/main/{repo_path}"
+        self.progress.emit(f"首次使用本地合成：正在下载音色 {stem}（约 20 MB）…")
+        import urllib.request
+
+        for suffix in (".onnx", ".onnx.json"):
+            dst = voices_dir() / f"{stem}{suffix}"
+            if dst.exists():
+                continue
+            urllib.request.urlretrieve(base + suffix, dst)
+        self.progress.emit("本地音色下载完成，开始合成")
+
     def _speak_piper(self, text: str, stem: str):
         path = _tts_tmp(f"piper_{stem}_{uuid.uuid4().hex[:6]}.wav")
         gen = self._seq
 
         def work():
             try:
+                self._ensure_piper(stem)
                 voice = self._piper(stem)
                 with wave.open(str(path), "wb") as wf:
                     voice.synthesize_wav(text, wf)
@@ -624,7 +659,14 @@ class TtsEngine(QObject):
             self._queue_running = False
 
     def _speak_rvc(self, text: str, model_name: str):
-        from .rvc_engine import scan_models
+        from .rvc_engine import ensure_contentvec, scan_models
+
+        try:
+            ensure_contentvec(progress=lambda m: self.progress.emit(m))
+        except Exception as exc:
+            self.failed.emit(f"RVC 需要 ContentVec 特征模型，自动下载失败：{exc}")
+            self._sysRequested.emit(text)
+            return
 
         models = {m["name"]: m for m in scan_models(rvc_models_dir())}
         model = models.get(model_name)
