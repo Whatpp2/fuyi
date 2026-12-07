@@ -87,3 +87,8 @@ assets/         fuyi.ico / fuyi-256.png
 ## 许可
 
 MIT License，见 [LICENSE](LICENSE)。
+
+## 参与
+
+- 发现 bug、想加功能：先看 [KNOWN-ISSUES.md](KNOWN-ISSUES.md)，再开 Issue。
+- 欢迎直接改：[CONTRIBUTING.md](CONTRIBUTING.md)。MIT，随便用、随便改、随便商用，署名随意。
