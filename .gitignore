@@ -30,7 +30,4 @@ installer/payload.zip
 *.spec
 
 docs/screenshots/
-*.png
-*.jpg
-*.jpeg
-*.gif
+assets/*.png
