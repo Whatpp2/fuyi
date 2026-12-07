@@ -1,1 +1,94 @@
-# Fuyi
+# 浮译 · Fuyi
+
+**任意窗口上出现的翻译悬浮窗**：框选截图翻译、剪贴板整段翻译、语音输入（麦克风 + 系统声音回环）、双语朗读（云端音色 / 本地 Piper / RVC 变声）、galgame 实时贴字。
+
+Windows 10/11 · Python 3.11+ · 离线可用的语音识别
+
+<p align="center"><img src="docs/screenshots/overlay.png" width="720"></p>
+
+## 功能
+
+- **截图翻译**：按热键拖一个框，OCR + 翻译，结果贴在悬浮窗里（Esc / 右键取消）。
+- **剪贴板翻译**：复制一段话按热键，整段翻译，可一键复制 / 朗读。
+- **语音翻译**：`shift+t` 开始听、再按结束（按住 0.3 秒触发，避免打字误触）；可选麦克风、系统声音或两者混合，适合开会。
+- **双语朗读**：弹窗里 `🔊原文` / `🔊译文` 分别朗读，`⏹停止` 立即停。
+- **多种声音**：edge 云端 13 种音色（默认）、本地 Piper（离线、毫秒级）、RVC 变声（导入自己的 `.pth`，可调变调 / 检索比例 / 音色保护）。
+- **游戏贴字**：托盘「框选游戏文字区域」→ `F8` 开关；支持无边框全屏 galgame，译文直接贴在原文下方，不注入、不读内存。
+- **防抓自己**：贴字层 / 悬浮窗对屏幕捕捉不可见，截图翻译不会把译文再翻译一遍。
+
+## 安装
+
+1. 下载 `浮译-安装程序.exe`（Release 页）。
+2. 双击安装，默认装到 `D:\Fuyi`（可改）。
+3. 勾选「创建 Python 环境」时，安装程序会用 `python -m venv` 建独立环境并装依赖（需要联网，5–10 分钟）；不勾选则依赖系统 Python。
+4. 双击桌面「浮译」启动。托盘图标右键是全部入口。
+
+> GPU 加速（可选）：先按 [pytorch.org](https://pytorch.org) 的 CUDA 12.6 安装命令装 torch，再装 `requirements.txt` 其余依赖。CPU 也能用，只是 RVC 每句 5–10 秒、Whisper 稍慢。
+
+## 默认热键（设置里都能改，最多 2 键）
+
+| 功能 | 热键 |
+|---|---|
+| 截图翻译 | `Ctrl+F` |
+| 翻译剪贴板 | `Ctrl+H` |
+| 显示 / 隐藏悬浮窗 | `Ctrl+G` |
+| 语音翻译开始 / 结束 | `Shift+T` |
+| 实时字幕开始 / 结束 | `Ctrl+Alt+D` |
+| 游戏贴字开关 | `F8` |
+
+## 截图
+
+| 悬浮窗 | 设置 · 合成方式 |
+|---|---|
+| ![](docs/screenshots/overlay.png) | ![](docs/screenshots/settings-tts.png) |
+
+| 游戏贴字 | 框选截图 |
+|---|---|
+| ![](docs/screenshots/game.png) | ![](docs/screenshots/capture.png) |
+
+## 隐私
+
+- 翻译走你选择的引擎：MyMemory（免费）/ 你自己的 DeepSeek API Key；不经过本项目任何服务器。
+- 语音识别（faster-whisper small）**完全本地**，模型首用自动从 hf-mirror 下载。
+- 朗读默认使用 edge 云端音色（会联网）；可选本地 Piper 离线合成。
+- 配置与日志在 `%APPDATA%\Fuyi`；导入的音色 / RVC 模型也在那里，卸载时可一并删除。
+
+## 已知限制
+
+- **真独占全屏**（DirectDraw 独占）无法贴字，这是系统限制：请在游戏里改成「窗口 / 无边框全屏」，或右键 exe → 兼容性 → 勾选「禁用全屏优化」。
+- RVC 单句转换 1–3 秒（GPU）/ 5–10 秒（CPU），「停止」在句间生效。
+- 截图翻译依赖 OCR，艺术字 / 深色渐变背景识别率会下降。
+
+## 从源码运行
+
+```bat
+python -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
+.venv\Scripts\pythonw run.py
+```
+
+## 自己打安装包
+
+```bat
+python scripts/build_installer.py     :: 生成 dist\浮译-安装程序.exe
+python scripts/make_icon.py           :: 重新生成 assets\fuyi.ico
+```
+
+## 目录
+
+```
+app/            主程序（overlay / voice / speech / subtitle / game / settings_ui …）
+scripts/        图标生成、打安装包
+installer/      安装程序源码
+docs/           架构说明与截图
+assets/         fuyi.ico / fuyi-256.png
+```
+
+## 许可
+
+MIT License，见 [LICENSE](LICENSE)。
+
+## 参与
+
+- 发现 bug、想加功能：先看 [KNOWN-ISSUES.md](KNOWN-ISSUES.md)，再开 Issue。
+- 欢迎直接改：[CONTRIBUTING.md](CONTRIBUTING.md)。MIT，随便用、随便改、随便商用，署名随意。
