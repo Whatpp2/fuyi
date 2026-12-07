@@ -38,13 +38,7 @@ Windows 10/11 · Python 3.11+ · 离线可用的语音识别
 
 ## 截图
 
-| 悬浮窗 | 设置 · 合成方式 |
-|---|---|
-| ![](docs/screenshots/overlay.png) | ![](docs/screenshots/settings-tts.png) |
-
-| 游戏贴字 | 框选截图 |
-|---|---|
-| ![](docs/screenshots/game.png) | ![](docs/screenshots/capture.png) |
+界面截图等作者提供后再补（仓库暂不放图片）。
 
 ## 隐私
 
