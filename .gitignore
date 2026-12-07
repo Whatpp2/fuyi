@@ -1,0 +1,28 @@
+# 运行产物
+__pycache__/
+*.pyc
+build/
+dist/
+.venv/
+logs/
+models/
+
+# 本地配置 / 用户数据
+settings.json
+*.log
+
+# 内部文档（不随仓库发布）
+交接.md
+任务包-*.md
+给Claude的修改指令-*.md
+代码审查-*.md
+草稿/
+工具/启用显卡加速.bat
+
+# 编辑器
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+installer/payload.zip
