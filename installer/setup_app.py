@@ -234,7 +234,9 @@ class Installer(tk.Tk):
             self.say(f"已解压 {len(items)} 个文件")
             self.set_progress(52)
 
-            exe = target / "启动浮译.bat"
+            exe = target / EXE_NAME
+            if not exe.exists():
+                exe = target / "启动浮译.bat"
             ico = target / "assets" / "fuyi.ico"
             if self.desktop_var.get():
                 desktop = Path(os.path.expanduser("~")) / "Desktop"

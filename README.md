@@ -21,6 +21,7 @@ Windows 10/11 · Python 3.11+ · 离线可用的语音识别
 2. 双击安装，默认装到 `D:\Fuyi`（可改）。
 3. 勾选「创建 Python 环境」时，安装程序会用 `python -m venv` 建独立环境并装依赖（需要联网，5–10 分钟）；不勾选则依赖系统 Python。
 4. 双击桌面「浮译」启动。托盘图标右键是全部入口。
+   - 安装目录里也有 `浮译.exe`（无控制台启动器），双击它或 `启动浮译.bat` 都行；找不到图标就重启一下资源管理器。
 
 > GPU 加速（可选）：先按 [pytorch.org](https://pytorch.org) 的 CUDA 12.6 安装命令装 torch，再装 `requirements.txt` 其余依赖。CPU 也能用，只是 RVC 每句 5–10 秒、Whisper 稍慢。
 

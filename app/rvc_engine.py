@@ -58,6 +58,8 @@ def ensure_contentvec(progress=None) -> Path:
     if progress:
         progress("首次使用 RVC：正在下载 ContentVec（361 MB，约 2 分钟）…")
     os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
+    # pythonw 下 sys.stderr 是 None，hf 的 tqdm 进度条会直接崩；关掉进度条
+    os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
     from huggingface_hub import snapshot_download
 
     snapshot_download(
