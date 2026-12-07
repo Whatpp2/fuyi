@@ -35,6 +35,43 @@ def contentvec_dir() -> Path:
     return Path(__file__).resolve().parent.parent / "models" / "contentvec"
 
 
+def appdata_contentvec_dir() -> Path:
+    base = Path(os.environ.get("APPDATA") or (Path.home() / "AppData" / "Roaming"))
+    return base / "Fuyi" / "models" / "contentvec"
+
+
+def find_contentvec() -> Path | None:
+    """先找项目自带（开发机），再找用户目录（安装版首次自动下载到这里）。"""
+    for d in (contentvec_dir(), appdata_contentvec_dir()):
+        if (d / "pytorch_model.bin").exists():
+            return d
+    return None
+
+
+def ensure_contentvec(progress=None) -> Path:
+    """没有 ContentVec 就下载到 %APPDATA%\\Fuyi\\models\\contentvec（约 361 MB）。"""
+    found = find_contentvec()
+    if found is not None:
+        return found
+    dst = appdata_contentvec_dir()
+    dst.mkdir(parents=True, exist_ok=True)
+    if progress:
+        progress("首次使用 RVC：正在下载 ContentVec（361 MB，约 2 分钟）…")
+    os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
+    from huggingface_hub import snapshot_download
+
+    snapshot_download(
+        "lengyue233/content-vec-best",
+        local_dir=str(dst),
+        allow_patterns=["config.json", "pytorch_model.bin"],
+    )
+    if not (dst / "pytorch_model.bin").exists():
+        raise RuntimeError("ContentVec 下载失败，请检查网络后重试")
+    if progress:
+        progress("ContentVec 下载完成，开始变声")
+    return dst
+
+
 def _ascii_copy(path: Path) -> Path:
     """faiss 的 C 层只认 ANSI 路径；用户名含中文时读 .index 会报 No such file。
 
@@ -69,8 +106,8 @@ class RvcEngine:
         self._vc = None
         self._loaded: tuple[str, str] | None = None
         self._lib_dir = _lib_dir()
-        cv = contentvec_dir()
-        if cv.is_dir():
+        cv = find_contentvec()
+        if cv is not None:
             os.environ.setdefault("FUYI_CONTENTVEC", str(cv))
         self.last_error = ""
         self.load_seconds = 0.0
@@ -80,6 +117,8 @@ class RvcEngine:
         return (_lib_dir() / "modules" / "vc" / "modules.py").exists()
 
     def load(self, pth: Path, index: Path | None = None) -> None:
+        cv = ensure_contentvec(progress=lambda m: log.info("%s", m))
+        os.environ["FUYI_CONTENTVEC"] = str(cv)
         key = (str(pth), str(index or ""))
         if self._loaded == key and self._vc is not None:
             return
