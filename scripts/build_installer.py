@@ -76,7 +76,7 @@ def main() -> None:
         "--add-data",
         f"{ROOT / 'assets' / 'fuyi.ico'}{sep}.",
         "--add-data",
-        f"{ROOT / 'assets' / 'fuyi-256.png'}{sep}.",
+        f"{ROOT / 'assets' / 'fuyi.ico'}{sep}.",
         "--distpath",
         str(DIST),
         "--workpath",
