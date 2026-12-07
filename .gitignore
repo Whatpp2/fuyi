@@ -30,3 +30,5 @@ installer/payload.zip
 *.spec
 
 assets/*.png
+
+图片/
