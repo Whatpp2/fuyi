@@ -32,6 +32,24 @@ SKIP_DIRS = {"__pycache__", ".venv", "models", "logs", "草稿", "dist", "build"
 SKIP_SUFFIX = {".pyc", ".pyo"}
 
 
+def make_launcher() -> Path:
+    """用 .NET 自带 csc 编译一个无控制台的 浮译.exe（找不到 pythonw 会弹窗提示）。"""
+    csc = Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe")
+    src = ROOT / "installer" / "Launcher.cs"
+    ico = ROOT / "assets" / "fuyi.ico"
+    out = BUILD / "浮译.exe"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if not csc.exists():
+        raise SystemExit("找不到 csc.exe（.NET Framework 4.x），无法生成启动器")
+    cmd = [
+        str(csc), "/nologo", "/target:winexe", f"/win32icon:{ico}", f"/out:{out}",
+        "/reference:System.Windows.Forms.dll", str(src),
+    ]
+    subprocess.run(cmd, check=True)
+    print(f"launcher: {out} ({out.stat().st_size} bytes)")
+    return out
+
+
 def make_payload() -> Path:
     PAYLOAD.parent.mkdir(parents=True, exist_ok=True)
     n = 0
@@ -50,6 +68,9 @@ def make_payload() -> Path:
             if p.exists():
                 z.write(p, f)
                 n += 1
+        exe = make_launcher()
+        z.write(exe, exe.name)
+        n += 1
     print(f"payload: {PAYLOAD} ({PAYLOAD.stat().st_size / 1024:.0f} KB, {n} files)")
     return PAYLOAD
 
