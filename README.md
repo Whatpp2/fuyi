@@ -15,9 +15,11 @@ Windows 10/11 · Python 3.11+ · 离线可用的语音识别
 - **游戏贴字**：托盘「框选游戏文字区域」→ `F8` 开关；支持无边框全屏 galgame，译文直接贴在原文下方，不注入、不读内存。
 - **防抓自己**：贴字层 / 悬浮窗对屏幕捕捉不可见，截图翻译不会把译文再翻译一遍。
 
+> **下载**：<https://github.com/Whatpp2/fuyi/releases/latest>（Windows 安装包）
+
 ## 安装
 
-1. 下载 `浮译-安装程序.exe`（Release 页）。
+1. 下载 `Fuyi-Setup-v0.2.exe`（Release 页，约 105 MB）。
 2. 双击安装，默认装到 `D:\Fuyi`（可改）。
 3. 勾选「创建 Python 环境」时，安装程序会用 `python -m venv` 建独立环境并装依赖（需要联网，5–10 分钟）；不勾选则依赖系统 Python。
 4. 双击桌面「浮译」启动。托盘图标右键是全部入口。
@@ -25,12 +27,13 @@ Windows 10/11 · Python 3.11+ · 离线可用的语音识别
 
 > GPU 加速（可选）：先按 [pytorch.org](https://pytorch.org) 的 CUDA 12.6 安装命令装 torch，再装 `requirements.txt` 其余依赖。CPU 也能用，只是 RVC 每句 5–10 秒、Whisper 稍慢。
 
-> **首次使用会自动下载模型**（安装包只带源码，约 12 MB）：
+> **安装包约 105 MB，已内置一个 RVC 音色（`ys_funingna3`）**；首次使用时还会按需自动下载：
 > - 语音识别：`faster-whisper small`（约 484 MB，可换 tiny/base）
 > - 本地合成（Piper）：第一次选「本地合成」时自动下 `zh_CN-huayan-x_low`（约 20 MB）
-> - RVC 变声：第一次用时自动下 `ContentVec`（约 361 MB，2 分钟左右）
+> - RVC 特征模型：第一次用变声时自动下 `ContentVec`（约 361 MB，2 分钟左右）
+> - 虚拟声卡：设置 → 下载设置区 → 安装 VB-CABLE（带进度与驱动检测）
 >
-> 都走 `hf-mirror.com`，只下一次；你自己的 RVC 音色 `.pth/.index` 和 Piper `.onnx` 仍需在设置里手动导入（属于个人文件，不随安装包分发）。
+> 都走 `hf-mirror.com`，只下一次；更多音色 / Piper 模型仍可在设置里手动导入（个人文件不随包分发）。
 
 ## 默认热键（设置里都能改，最多 2 键）
 
@@ -39,9 +42,10 @@ Windows 10/11 · Python 3.11+ · 离线可用的语音识别
 | 截图翻译 | `Ctrl+F` |
 | 翻译剪贴板 | `Ctrl+H` |
 | 显示 / 隐藏悬浮窗 | `Ctrl+G` |
-| 语音翻译开始 / 结束 | `Shift+T` |
+| 语音翻译开始 / 结束（点开再点关） | `Ctrl+.` |
 | 实时字幕开始 / 结束 | `Ctrl+Alt+D` |
 | 游戏贴字开关 | `F8` |
+| 变声器直通开关 | `Ctrl+Alt+T` |
 
 ## 截图
 
