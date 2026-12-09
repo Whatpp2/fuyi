@@ -364,6 +364,7 @@ class TtsEngine(QObject):
             self.failed.emit("朗读总开关是关闭状态（设置里的「翻译完成后自动朗读」不影响按钮）")
             return
         vid = force_voice if force_voice is not None else (self.cfg.get("voice_id") or AUTO_EDGE)
+        log.info("朗读请求：音色=%s 文本=%r", vid, text[:40])
         # 「合成方式」是总开关：cloud 走 edge，local 走本地 Piper（完全离线）。
         # 用户可能切过模式但音色还是旧 provider 的，这里强制归一。
         mode = str(self.cfg.get("tts_mode") or "cloud").lower()

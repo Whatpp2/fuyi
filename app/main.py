@@ -95,6 +95,7 @@ class Fuyi(QObject):
         self._game_selector: RegionSelector | None = None
         self._busy = False          # 截图/剪贴板识别翻译中
         self._speech_busy = False   # 语音转写中
+        self._game_last_spoken = ""  # 游戏自动朗读去重
         self._capture_restore = False
         self._pick_then_start = False
         self.recorder = speech.Recorder()
@@ -110,6 +111,7 @@ class Fuyi(QObject):
         self.game.sigError.connect(self._on_game_error)
         self.game.sigHint.connect(self._on_game_hint)
         self.game.sigRunning.connect(self._sync_game_text)
+        self.game.sigDone.connect(self._on_game_done)  # 游戏译文自动朗读
         self.fixer = GameFixer(config.data_dir() / "game_fixer")
 
         self.sigResult.connect(self._on_result)
@@ -687,6 +689,17 @@ class Fuyi(QObject):
         log.info("实时字幕已关闭")
 
     # ---------- 公共流程 ----------
+    def _on_game_done(self, rect, source: str, target: str, engine: str):
+        """游戏模式出现一句新译文：若开了「自动朗读译文」就按游戏专用声音朗读。"""
+        if not self.cfg.get("game_tts"):
+            return
+        text = (target or "").strip()
+        if not text or text == self._game_last_spoken:
+            return
+        self._game_last_spoken = text
+        vid = str(self.cfg.get("game_voice_id") or "").strip()
+        self.overlay.tts.speak(text, force_voice=vid or None)
+
     def _on_game_error(self, message: str):
         """游戏模式的错误除了画在贴字层上，也写日志 + 弹托盘气泡。
 

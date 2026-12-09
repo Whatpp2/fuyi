@@ -65,6 +65,8 @@ DEFAULTS = {
     "game_window_title": "",
     "game_auto_borderless": False,     # 仅作兼容保留：浮译不再自动按键改动游戏显示
     "game_target_lang": "zh-CN",
+    "game_tts": False,          # 游戏模式出现新译文时自动朗读
+    "game_voice_id": "",        # 游戏朗读专用声音；空 = 跟朗读声音
 }
 
 

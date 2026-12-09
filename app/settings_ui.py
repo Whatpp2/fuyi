@@ -654,6 +654,22 @@ class SettingsDialog(QDialog):
         self.game_borderless.setVisible(False)
         self.game_borderless.setToolTip("已停用：浮译不会替你按任何键改动游戏显示。")
 
+        # 游戏自动朗读：单独开关 + 单独声音（用户 2026-12-09 要求可自己切换）
+        self.game_tts = QCheckBox("自动朗读译文（游戏贴字出现新句子时）")
+        self.game_tts.setChecked(bool(self.cfg.get("game_tts", False)))
+        self.game_voice = QComboBox()
+        self.game_voice.addItem("跟朗读声音", "")
+        try:
+            for _v in voice.all_voices():
+                self.game_voice.addItem(_v.name, _v.vid)
+        except Exception:
+            pass
+        _gi = self.game_voice.findData(str(self.cfg.get("game_voice_id") or ""))
+        self.game_voice.setCurrentIndex(max(0, _gi))
+        self.game_voice.setEnabled(self.game_tts.isChecked())
+        self.game_tts.toggled.connect(self.game_voice.setEnabled)
+        self.game_voice.setToolTip("只影响游戏模式的自动朗读；留「跟朗读声音」就用设置里那个音色")
+
         self.hot_game = HotkeyEdit(self.cfg.get("game_hotkey", "f8"))
         self.hot_game.changed.connect(self._refresh_hot_long_note)
 
@@ -668,6 +684,8 @@ class SettingsDialog(QDialog):
         gr.addRow("译文位置", self.game_anchor)
         gr.addRow("字号", self.game_font_px)
         gr.addRow("字号比例", self.game_size)
+        gr.addRow("", self.game_tts)
+        gr.addRow("朗读声音", self.game_voice)
         out_row = QHBoxLayout()
         out_row.addWidget(self.game_out_btn)
         out_row.addWidget(self.game_out_label, 1)
@@ -1117,6 +1135,8 @@ class SettingsDialog(QDialog):
                 "game_font_px": int(self.game_font_px.value()),
                 "game_anchor": self.game_anchor.currentData() or "below",
                 "game_size_ratio": round(float(self.game_size.value()), 2),
+            "game_tts": bool(self.game_tts.isChecked()),
+            "game_voice_id": str(self.game_voice.currentData() or ""),
                 "game_text_color": self._game_color,
                 "game_bg_alpha": round(self.game_bg.value() / 100.0, 2),
                 "game_opacity": round(self.game_op.value() / 100.0, 2),
