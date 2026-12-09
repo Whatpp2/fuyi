@@ -14,7 +14,9 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
+import urllib.request
 import tkinter as tk
 import zipfile
 from pathlib import Path
@@ -25,6 +27,51 @@ EXE_NAME = "浮译.exe"
 DEFAULT_DIR = r"D:\Fuyi"
 MIRROR = "https://pypi.tuna.tsinghua.edu.cn/simple"
 CREATE_NO_WINDOW = 0x08000000
+VBCABLE_URL = "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack45.zip"
+
+
+def install_vbcable(say) -> None:
+    """下载并启动 VB-CABLE 驱动安装（需要管理员；用户点 Install Driver）。"""
+    try:
+        say("下载虚拟声卡 VB-CABLE（约 1.3 MB）…")
+        tmp = Path(tempfile.mkdtemp(prefix="vbcable_"))
+        zip_path = tmp / "VBCABLE_Driver_Pack45.zip"
+        urllib.request.urlretrieve(VBCABLE_URL, zip_path)
+        shutil.unpack_archive(str(zip_path), str(tmp))
+        exe = tmp / "VBCABLE_Setup_x64.exe"
+        if not exe.exists():
+            exe = tmp / "VBCABLE_Setup.exe"
+        if not exe.exists():
+            say("没找到安装器，请手动到 vb-audio.com 下载 VB-CABLE")
+            return
+        say("已启动驱动安装：请在弹窗里点 Install Driver，装完重启生效")
+        subprocess.Popen([str(exe)], cwd=str(tmp))
+    except Exception as e:  # noqa: BLE001
+        say(f"VB-CABLE 安装失败：{e}（可手动到 vb-audio.com 下载）")
+
+
+
+def install_bundled_models(target: Path, say=None) -> int:
+    """把随包内置的音色模型装到 %APPDATA%\\Fuyi\\rvc\\<名字>（已存在则跳过）。"""
+    bundled = target / "bundled" / "rvc"
+    if not bundled.exists():
+        return 0
+    dst_root = Path(os.environ["APPDATA"]) / "Fuyi" / "rvc"
+    n = 0
+    for model_dir in bundled.iterdir():
+        if not model_dir.is_dir():
+            continue
+        dst = dst_root / model_dir.name
+        if dst.exists() and any(dst.iterdir()):
+            if say:
+                say(f"内置音色 {model_dir.name} 已存在，跳过")
+            continue
+        dst_root.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(model_dir, dst)
+        n += 1
+        if say:
+            say(f"已安装内置音色：{model_dir.name}")
+    return n
 
 
 def resource(name: str) -> Path:
@@ -97,6 +144,7 @@ class Installer(tk.Tk):
         self.desktop_var = tk.BooleanVar(value=True)
         self.menu_var = tk.BooleanVar(value=True)
         self.venv_var = tk.BooleanVar(value=True)
+        self.vbcable_var = tk.BooleanVar(value=False)
         self.busy = False
 
         self._build()
@@ -151,6 +199,7 @@ class Installer(tk.Tk):
             (self.desktop_var, "创建桌面快捷方式"),
             (self.menu_var, "创建开始菜单项"),
             (self.venv_var, "安装后创建 Python 环境并下载依赖（需要联网，约 5–10 分钟）"),
+            (self.vbcable_var, "顺便装虚拟声卡 VB-CABLE（变声输出可当麦克风，需管理员确认）"),
         ):
             tk.Checkbutton(opts, text=text, variable=var, bg="#111114", fg="#d4d4d8",
                            activebackground="#111114", activeforeground="#ffffff",
@@ -234,6 +283,10 @@ class Installer(tk.Tk):
             self.say(f"已解压 {len(items)} 个文件")
             self.set_progress(52)
 
+            # 随包内置的音色模型 → 复制到 %APPDATA%\Fuyi\rvc\<名字>（已存在则跳过）
+            if install_bundled_models(target, self.say):
+                self.set_progress(55)
+
             exe = target / EXE_NAME
             if not exe.exists():
                 exe = target / "启动浮译.bat"
@@ -271,6 +324,11 @@ class Installer(tk.Tk):
                         self.say(f"源 {i + 1} 失败：" + out.strip().splitlines()[-1][:200])
                 self.set_progress(92)
 
+            if self.vbcable_var.get():
+                self.say("安装虚拟声卡 VB-CABLE…")
+                install_vbcable(self.say)
+                self.set_progress(96)
+
             (target / "卸载浮译.bat").write_text(
                 "@echo off\r\nchcp 65001 >nul\r\n"
                 f'del "%USERPROFILE%\\Desktop\\{APP_NAME}.lnk" 2>nul\r\n'
@@ -282,8 +340,9 @@ class Installer(tk.Tk):
             self.say("安装完成。双击桌面「浮译」即可启动。")
             self.after(0, lambda: messagebox.showinfo("完成", f"浮译已安装到：\n{target}\n\n双击桌面图标启动。"))
         except Exception as e:  # noqa: BLE001
-            self.say(f"安装失败：{e}")
-            self.after(0, lambda: messagebox.showerror("安装失败", str(e)))
+            err = str(e)
+            self.say(f"安装失败：{err}")
+            self.after(0, lambda: messagebox.showerror("安装失败", err))
         finally:
             self.busy = False
             self.after(0, lambda: self.btn.configure(state="normal", text="安装"))
@@ -296,7 +355,8 @@ def headless_install(target: Path, venv: bool = False) -> int:
     with zipfile.ZipFile(payload) as z:
         z.extractall(target)
     (target / "卸载浮译.bat").write_text("@echo off\r\n", encoding="utf-8")
-    print(f"installed -> {target}  ({len(list(target.rglob('*')))} entries)")
+    n = install_bundled_models(target, lambda m: print(m))
+    print(f"installed -> {target}  ({len(list(target.rglob('*')))} entries, bundled models: {n})")
     return 0
 
 

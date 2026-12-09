@@ -14,7 +14,6 @@ from PySide6.QtWidgets import (
     QPushButton,
     QVBoxLayout,
     QWidget,
-    QDialog,
 )
 
 from .game_fixer import GameFixer, GameInfo, auto_detect_game

@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import ctypes
 import logging
-import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from ctypes import wintypes
@@ -35,8 +34,8 @@ class _MONITORINFO(ctypes.Structure):
 
 
 def foreground_title() -> str:
+    u = ctypes.windll.user32
     try:
-        u = ctypes.windll.user32
         hwnd = u.GetForegroundWindow()
         n = u.GetWindowTextLengthW(hwnd)
         if n <= 0:
@@ -85,7 +84,7 @@ def foreground_fullscreen() -> bool:
 def _process_elevated(pid: int) -> bool:
     """pid 对应的进程是否以管理员身份运行（查 TOKEN_ELEVATION）。"""
     try:
-        u, k = ctypes.windll.user32, ctypes.windll.kernel32
+        k = ctypes.windll.kernel32
         h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
         if not h:
             return False

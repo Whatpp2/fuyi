@@ -32,3 +32,5 @@ installer/payload.zip
 assets/*.png
 
 图片/
+
+bundled/

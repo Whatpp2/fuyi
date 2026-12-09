@@ -1,6 +1,7 @@
 """设置对话框：分组、可自定义热键、声音选择、遮罩浓度预览。"""
 from __future__ import annotations
 
+import logging
 import os
 import threading
 from pathlib import Path
@@ -22,6 +23,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QScrollArea,
     QSlider,
@@ -34,6 +36,9 @@ from PySide6.QtWidgets import (
 )
 
 from . import config, hardware, voice
+from .hotword import hotwords_to_text, parse_hotwords_text
+
+log = logging.getLogger("fuyi.settings")
 from .engine import translate
 from .game_overlay import ANCHORS
 from .selector import RegionSelector
@@ -343,11 +348,21 @@ class VoiceDialog(QDialog):
 
 class SettingsDialog(QDialog):
     testDone = Signal(bool, str)
+    compProgress = Signal(str)
+    compDone = Signal(str, bool, str)
 
     def __init__(self, parent=None, engine: voice.TtsEngine | None = None):
         super().__init__(parent)
         self.setWindowTitle("浮译 · 设置")
         self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+        # 默认 QDialog 只有关闭按钮，用户要求能最小化/缩放
+        self.setWindowFlags(
+            self.windowFlags()
+            | Qt.WindowMinimizeButtonHint
+            | Qt.WindowMaximizeButtonHint
+            | Qt.WindowSystemMenuHint
+        )
+        self.setSizeGripEnabled(True)
         self.resize(600, 720)
         self.cfg = config.load_settings()
         self._engine = engine
@@ -710,6 +725,196 @@ class SettingsDialog(QDialog):
         game_note.setStyleSheet("color:#666;font-size:12px;")
         g_game.layout().addWidget(game_note)
 
+        # ------- 对讲变声 -------
+        self.hot_talk = HotkeyEdit(self.cfg.get("hotkey_talk", "ctrl+alt+t"))
+        self.talk_mode = QComboBox()
+        self.talk_mode.addItem("翻译变声（中↔英，先翻译再变声）", "translate")
+        self.talk_mode.addItem("直通变声（低延迟，只改音色，不翻译）", "direct")
+        _tm = self.talk_mode.findData(str(self.cfg.get("talk_mode", "translate")))
+        self.talk_mode.setCurrentIndex(max(0, _tm))
+        self.talk_mode.setToolTip(
+            "翻译变声：说完一句 → 识别 → 翻译 → 用角色音色读出来（2–5 秒）\n"
+            "直通变声：麦克风分块直接过 RVC，只换音色（GPU 约 1–1.6 秒），适合游戏语音"
+        )
+        self.talk_out = QComboBox()
+        self.talk_out.addItem("跟随系统默认", "")
+        try:
+            for dev in QMediaDevices.audioOutputs():
+                self.talk_out.addItem(dev.description(), dev.description())
+        except Exception:  # noqa: BLE001
+            pass
+        _to = self.talk_out.findData(str(self.cfg.get("talk_output_device") or ""))
+        self.talk_out.setCurrentIndex(max(0, _to))
+        self.talk_translate = QCheckBox("翻译后再变声（关掉 = 只换音色，不翻译）")
+        self.talk_translate.setChecked(bool(self.cfg.get("talk_translate", True)))
+        self.talk_lang = QComboBox()
+        self.talk_lang.addItem("自动（说中→英，说英→中）", "auto")
+        self.talk_lang.addItem("一律输出中文", "zh-CN")
+        self.talk_lang.addItem("一律输出英文", "en")
+        _tl = self.talk_lang.findData(str(self.cfg.get("talk_target_lang", "auto")))
+        self.talk_lang.setCurrentIndex(max(0, _tl))
+        self.talk_lang.setEnabled(self.talk_translate.isChecked())
+        self.talk_translate.toggled.connect(self.talk_lang.setEnabled)
+
+        def _talk_mode_changed(*_a):
+            direct = self.talk_mode.currentData() == "direct"
+            self.talk_translate.setEnabled(not direct)
+            self.talk_lang.setEnabled((not direct) and self.talk_translate.isChecked())
+            self.talk_denoise.setEnabled(not direct)
+
+        self.talk_mode.currentIndexChanged.connect(_talk_mode_changed)
+        self.talk_denoise = QComboBox()
+        self.talk_denoise.addItem("关（原声直通）", "off")
+        self.talk_denoise.addItem("轻（推荐，日常风扇/键盘）", "light")
+        self.talk_denoise.addItem("强（嘈杂环境，人声会薄一点）", "strong")
+        _td = self.talk_denoise.findData(str(self.cfg.get("talk_denoise", "light")))
+        self.talk_denoise.setCurrentIndex(max(0, _td))
+        self.talk_voice = QComboBox()
+        self.talk_voice.addItem("跟朗读声音", "")
+        for _v in voice.all_voices():
+            self.talk_voice.addItem(_v.name, _v.vid)
+        _tv = self.talk_voice.findData(str(self.cfg.get("talk_voice_id") or ""))
+        self.talk_voice.setCurrentIndex(max(0, _tv))
+        self.talk_voice.setToolTip("留「跟朗读声音」就用上面那个音色；可单独指定角色音色")
+        tr = QFormLayout()
+        tr.setSpacing(8)
+        tr.addRow("开 / 关热键", self.hot_talk)
+        tr.addRow("", self.talk_translate)
+        tr.addRow("输出语言", self.talk_lang)
+        tr.addRow("降噪", self.talk_denoise)
+        _talk_mode_changed()
+        talk_note = QLabel(
+            "按住说一句、松开后 2–4 秒出声音。输出设备选 CABLE Input 时，"
+            "游戏/微信里选 CABLE Output 当麦克风就能用变声后的声音。"
+        )
+        talk_note.setWordWrap(True)
+        talk_note.setStyleSheet("color:#666;font-size:12px;")
+        tr.addRow("", talk_note)
+        g_talk = self._group("对讲变声（说完一句，翻译后用角色音色读出来）", tr)
+
+        # ------- 变声器（独立设置区） -------
+        self.dc_mic = QComboBox()
+        self.dc_mic.addItem("跟随系统默认麦克风", "")
+        try:
+            for dev in QMediaDevices.audioInputs():
+                self.dc_mic.addItem(dev.description(), dev.description())
+        except Exception:  # noqa: BLE001
+            pass
+        _mi = self.dc_mic.findData(str(self.cfg.get("talk_mic_device") or ""))
+        self.dc_mic.setCurrentIndex(max(0, _mi))
+
+        self.dc_source = QComboBox()
+        self.dc_source.addItem("麦克风（只变自己说话）", "mic")
+        self.dc_source.addItem("系统声音（变电脑里正在放的声音）", "system")
+        self.dc_source.addItem("麦克风 + 系统声音", "both")
+        _si = self.dc_source.findData(str(self.cfg.get("direct_source") or "mic"))
+        self.dc_source.setCurrentIndex(max(0, _si))
+
+        self.dc_virtual_btn = QPushButton("一键用虚拟麦克风（VB-CABLE）")
+        self.dc_virtual_btn.setToolTip(
+            "把输出设备切到 CABLE Input；随后在游戏/微信/会议里把麦克风选 CABLE Output，\n"
+            "对方就只会听到变声后的声音。没装 VB-CABLE 时会提示你先装。"
+        )
+        self.dc_virtual_btn.clicked.connect(self._use_virtual_mic)
+
+        # 变调：滑块（范围 -24…+24 半音）+ 数字框；数字框双击即可输入
+        self.dc_key_slider = QSlider(Qt.Horizontal)
+        self.dc_key_slider.setRange(-24, 24)
+        self.dc_key = QSpinBox()
+        self.dc_key.setRange(-24, 24)
+        self.dc_key.setSuffix(" 半音")
+        self.dc_key.setFixedWidth(104)
+        self.dc_key.setKeyboardTracking(False)
+        self.dc_key.setToolTip("拖动滑块，或双击数字框直接输入（支持负数）")
+        _dkv = int(self.cfg.get("dc_f0_key", 0) or 0)
+        self.dc_key_slider.setValue(_dkv)
+        self.dc_key.setValue(_dkv)
+        self.dc_key_slider.valueChanged.connect(self.dc_key.setValue)
+        self.dc_key.valueChanged.connect(self.dc_key_slider.setValue)
+
+        self.dc_method = QComboBox()
+        self.dc_method.addItem("harvest（稳，推荐）", "harvest")
+        self.dc_method.addItem("crepe（更准，更慢）", "crepe")
+        self.dc_method.addItem("rmvpe（需要 rmvpe.pt）", "rmvpe")
+        _dm = self.dc_method.findData(str(self.cfg.get("dc_f0_method") or "harvest"))
+        self.dc_method.setCurrentIndex(max(0, _dm))
+
+        def _pct(key: str, default: float):
+            sl = QSlider(Qt.Horizontal)
+            sl.setRange(0, 100)
+            sp = QSpinBox()
+            sp.setRange(0, 100)
+            sp.setSuffix(" %")
+            sp.setFixedWidth(84)
+            sp.setKeyboardTracking(False)
+            sp.setToolTip("可以直接输入数字（双击全选）")
+            v = int(float(self.cfg.get(key, default)) * 100)
+            sl.setValue(v)
+            sp.setValue(v)
+            sl.valueChanged.connect(sp.setValue)
+            sp.valueChanged.connect(sl.setValue)
+            return sl, sp
+
+        self.dc_index, self.dc_index_spin = _pct("dc_index_rate", 0.75)
+        self.dc_protect, self.dc_protect_spin = _pct("dc_protect", 0.33)
+        self.dc_rms, self.dc_rms_spin = _pct("dc_rms_mix", 1.0)
+
+        # 内置推荐方案：选一个 → 点「应用」，一次把 4 个旋钮设好，之后还能继续微调
+        self._dc_presets = (
+            ("男声 → 男声（自然）", 0, 75, 33, 100),
+            ("男声 → 女声（抬 12 半音）", 12, 50, 33, 100),
+            ("女声 → 女声（自然）", 0, 75, 33, 100),
+            ("女声 → 男声（降 12 半音）", -12, 50, 33, 100),
+        )
+        self.dc_preset_box = QComboBox()
+        for name in self._dc_presets:
+            self.dc_preset_box.addItem(name[0])
+        self.dc_preset_btn = QPushButton("应用")
+        self.dc_preset_btn.setFixedWidth(64)
+        self.dc_preset_btn.setToolTip("套用后可以继续拖动滑块微调")
+        self.dc_preset_btn.clicked.connect(self._apply_changer_preset)
+        preset_row = QHBoxLayout()
+        preset_row.setSpacing(6)
+        preset_row.addWidget(self.dc_preset_box, 1)
+        preset_row.addWidget(self.dc_preset_btn)
+
+        self.dc_win = QSpinBox()
+        self.dc_win.setRange(400, 1500)
+        self.dc_win.setSingleStep(50)
+        self.dc_win.setSuffix(" ms")
+        self.dc_win.setValue(int(self.cfg.get("dc_window_ms", 900) or 900))
+        self.dc_hop = QSpinBox()
+        self.dc_hop.setRange(200, 800)
+        self.dc_hop.setSingleStep(50)
+        self.dc_hop.setSuffix(" ms")
+        self.dc_hop.setValue(int(self.cfg.get("dc_hop_ms", 450) or 450))
+
+        dr = QFormLayout()
+        dr.setSpacing(8)
+        dr.addRow("模式", self.talk_mode)
+        dr.addRow("麦克风", self.dc_mic)
+        dr.addRow("声音来源", self.dc_source)
+        dr.addRow("输出设备", self.talk_out)
+        dr.addRow("", self.dc_virtual_btn)
+        dr.addRow("变声音色", self.talk_voice)
+        dr.addRow("推荐方案", preset_row)
+        dr.addRow("变调", _slider_line(self.dc_key_slider, self.dc_key))
+        dr.addRow("音高算法", self.dc_method)
+        dr.addRow("检索比例", _slider_line(self.dc_index, self.dc_index_spin))
+        dr.addRow("音色保护", _slider_line(self.dc_protect, self.dc_protect_spin))
+        dr.addRow("响度混合", _slider_line(self.dc_rms, self.dc_rms_spin))
+        dr.addRow("窗口长度", self.dc_win)
+        dr.addRow("前进步长", self.dc_hop)
+        dc_note = QLabel(
+            "只换音色、不翻译：「窗口长度」是每块送进 RVC 的音频长度，「前进步长」是块间隔；"
+            "两者越小越连贯、显卡压力越大。GPU 下 900/450 的端到端延迟约 1.1–1.3 秒，CPU 会明显更慢。"
+        )
+        dc_note.setWordWrap(True)
+        dc_note.setStyleSheet("color:#666;font-size:12px;")
+        dr.addRow("", dc_note)
+        g_changer = self._group("变声器（实时直通 RVC，独立设置）", dr)
+        self.g_changer = g_changer
+
         # ------- 热词表 -------
         self.hotwords_edit = QPlainTextEdit()
         self.hotwords_edit.setPlaceholderText(
@@ -721,7 +926,6 @@ class SettingsDialog(QDialog):
             "Miyazaki=宫崎骏"
         )
         hotwords_text = self.cfg.get("hotwords_before") or self.cfg.get("hotwords") or {}
-        from .hotword import hotwords_to_text, parse_hotwords_text
         self.hotwords_edit.setPlainText(hotwords_to_text(hotwords_text))
         self.hotwords_note = QLabel(
             "翻译前替换原文中的专业术语（人名/地名/游戏专有名词）。"
@@ -772,12 +976,14 @@ class SettingsDialog(QDialog):
         body = QWidget()
         body_lay = QVBoxLayout(body)
         body_lay.setContentsMargins(0, 0, 6, 0)
-        for w in (g_trans, g_voice, g_rvc, g_speech, g_subtitle, g_hot, g_game, g_hotword, g_look, tip):
+        g_comp = self._build_components()
+        for w in (g_trans, g_voice, g_rvc, g_speech, g_subtitle, g_hot, g_game, g_talk, g_changer, g_comp, g_hotword, g_look, tip):
             body_lay.addWidget(w)
         body_lay.addStretch(1)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         scroll.setWidget(body)
         scroll.setFrameShape(QFrame.NoFrame)
 
@@ -806,7 +1012,8 @@ class SettingsDialog(QDialog):
 
     def _refresh_hot_long_note(self, *_):
         """旧配置里超过 2 键的热键：保留可用，但提示重新录制会限制成 2 键。"""
-        edits = [self.hot_capture, self.hot_clip, self.hot_toggle, self.hot_speech]
+        edits = [x for x in (self.hot_capture, self.hot_clip, self.hot_toggle,
+                             self.hot_speech, getattr(self, 'hot_talk', None)) if x is not None]
         game_edit = getattr(self, "hot_game", None)
         if game_edit is not None:
             edits.append(game_edit)
@@ -844,6 +1051,201 @@ class SettingsDialog(QDialog):
         if c.isValid():
             self._game_color = c.name().upper()
             self._paint_game_color()
+
+    # ---------------- 下载设置区 ----------------
+    def _build_components(self) -> QGroupBox:
+        box = QGroupBox("下载设置区（可选组件：装完才发现缺的东西在这里补）")
+        box.setToolTip("装的都是官方包；只有 UAC 那一下需要你点「是」，下载/点 Install/检测都自动完成。")
+        lay = QVBoxLayout(box)
+        self._comp_rows = {}
+        self._comp_worker = None
+        self._comp_busy = False
+
+        specs = [
+            ("vbcable", "虚拟声卡 VB-CABLE（变声器「替换麦克风」必需）",
+             "没装：变声只能自己听，游戏/微信里选不到虚拟麦克风。点「下载并配置」→ 官方源在国外，1.3 MB 可能要 1–3 分钟；弹 UAC 点『是』→ 自动点 Install → 装完需重启一次才出现设备。"),
+            ("voicemeeter", "多路混音 VoiceMeeter（可选，42 MB，装完建议重启）",
+             "需要多路混音/多条虚拟线时用；只想替换麦克风装 VB-CABLE 就够。"),
+            ("contentvec", "RVC 特征模型 ContentVec（361 MB）",
+             "没下：RVC 变声/朗读用不了。首次使用也会自动下载。"),
+            ("whisper", "语音识别模型 Whisper small（484 MB）",
+             "没下：语音翻译、实时字幕用不了。首次使用也会自动下载。"),
+            ("piper", "本地合成音色 Piper（约 40 MB，中文+英文各一个）",
+             "没下：朗读只能用云端 edge；断网时没有本地音色。"),
+        ]
+        for key, title, hint in specs:
+            row = QHBoxLayout()
+            name = QLabel(title)
+            name.setMinimumWidth(300)
+            st = QLabel("检测中…")
+            st.setStyleSheet("color:#888;")
+            btn = QPushButton("下载并配置")
+            btn.setFixedWidth(110)
+            btn.clicked.connect(lambda _=False, k=key: self._run_component(k))
+            row.addWidget(name)
+            row.addWidget(st, 1)
+            row.addWidget(btn)
+            lay.addLayout(row)
+            tip = QLabel(hint)
+            tip.setWordWrap(True)
+            tip.setMinimumWidth(0)
+            tip.setStyleSheet("color:#666;font-size:11px;")
+            lay.addWidget(tip)
+            self._comp_rows[key] = (st, btn)
+
+        bottom = QHBoxLayout()
+        self._comp_status = QLabel("")
+        self._comp_status.setStyleSheet("color:#666;")
+        recheck = QPushButton("重新检测")
+        recheck.setFixedWidth(90)
+        recheck.clicked.connect(self._refresh_components)
+        bottom.addWidget(self._comp_status, 1)
+        bottom.addWidget(recheck)
+        lay.addLayout(bottom)
+
+        self._comp_bar = QProgressBar()
+        self._comp_bar.setRange(0, 0)
+        self._comp_bar.setTextVisible(False)
+        self._comp_bar.setFixedHeight(6)
+        self._comp_bar.hide()
+        lay.addWidget(self._comp_bar)
+
+        self.compProgress.connect(self._comp_status.setText)
+        self.compDone.connect(self._comp_finished)
+        QTimer.singleShot(200, self._refresh_components)
+        return box
+
+    def _refresh_components(self):
+        from . import components
+
+        try:
+            states = {
+                "vbcable": (components.vbcable_installed(), "已安装", "未安装"),
+                "voicemeeter": (components.voicemeeter_installed(), "已安装", "未安装"),
+                "contentvec": (components.contentvec_ready(), "已就绪", "未下载"),
+                "whisper": (components.whisper_ready("small"), "已就绪", "未下载"),
+                "piper": (components.piper_ready(), "已就绪", "未下载"),
+            }
+        except Exception as e:  # noqa: BLE001
+            self._comp_status.setText(f"检测失败：{e}")
+            return
+        for key, (ok, good, bad) in states.items():
+            st, btn = self._comp_rows[key]
+            st.setText(("✔ " + good) if ok else ("✘ " + bad))
+            st.setStyleSheet("color:#22c55e;" if ok else "color:#f59e0b;")
+            btn.setEnabled(not ok and not self._comp_busy)
+        self._comp_status.setText("点「下载并配置」补齐缺失组件；VB-CABLE 会弹 UAC，按提示装完即可。")
+
+    def _run_component(self, key: str):
+        if self._comp_busy:
+            return
+        from . import components
+
+        self._comp_busy = True
+        for _st, btn in self._comp_rows.values():
+            btn.setEnabled(False)
+        self._comp_rows[key][1].setText("处理中…")
+        self._comp_bar.show()
+        self._comp_status.setText("准备中…")
+
+        def work():
+            try:
+                if key == "vbcable":
+                    ok = components.install_vbcable_and_wait(self.compProgress.emit)
+                    if ok:
+                        name = components.set_config_output_to_virtual_mic()
+                        msg = f"安装完成，已把变声器输出设为 {name}。" if name else "安装完成。"
+                        self.compDone.emit(key, True, msg)
+                    else:
+                        self.compDone.emit(
+                            key, False,
+                            "驱动还没装上——多半是 UAC 弹窗没点「是」（没点它安装不会开始）。"
+                            "请重试一次并点「是」；剩下的 Install Driver 我们自动点。",
+                        )
+                elif key == "voicemeeter":
+                    ok = components.install_voicemeeter(self.compProgress.emit)
+                    self.compDone.emit(
+                        key, ok,
+                        "VoiceMeeter 已安装（建议重启后再用）。" if ok else "VoiceMeeter 没装上：请重试并在 UAC 点「是」。",
+                    )
+                elif key == "contentvec":
+                    components.ensure_contentvec(self.compProgress.emit)
+                    self.compDone.emit(key, True, "ContentVec 下载完成，RVC 变声可以直接用。")
+                elif key == "whisper":
+                    components.ensure_whisper("small", self.compProgress.emit)
+                    self.compDone.emit(key, True, "Whisper small 下载完成，语音识别可以直接用。")
+                elif key == "piper":
+                    components.ensure_piper(self.compProgress.emit)
+                    self.compDone.emit(key, True, "本地音色下载完成，朗读/变声可以直接用。")
+            except Exception as e:  # noqa: BLE001
+                self.compDone.emit(key, False, f"失败：{e}")
+
+        import threading
+
+        try:
+            threading.Thread(target=work, name="fuyi-components", daemon=True).start()
+        except Exception as e:  # noqa: BLE001
+            self._comp_busy = False
+            self._comp_bar.hide()
+            self._refresh_components()
+            self._comp_status.setText(f"✘ 启动下载失败：{e}")
+
+    def _comp_finished(self, key: str, ok: bool, msg: str):
+        self._comp_busy = False
+        self._comp_bar.hide()
+        for key2, (_st, btn) in self._comp_rows.items():
+            btn.setText("下载并配置")
+        self._refresh_components()
+        self._comp_status.setText(("✔ " if ok else "✘ ") + msg)
+        if ok:
+            QMessageBox.information(self, "已完成", msg)
+        else:
+            QMessageBox.warning(self, "组件补装失败", msg)
+        if ok and key == "vbcable":
+            from .voice_changer import find_virtual_mic
+
+            name = find_virtual_mic()
+            if name:
+                idx = self.talk_out.findData(name)
+                if idx < 0:  # 驱动刚装上，下拉里还没有这个设备
+                    self.talk_out.addItem(name, name)
+                    idx = self.talk_out.count() - 1
+                self.talk_out.setCurrentIndex(idx)
+
+    def _apply_changer_preset(self):
+        """把变声器的 4 个旋钮一次设成下拉框选的推荐值（之后仍可手动微调）。"""
+        i = self.dc_preset_box.currentIndex()
+        if not (0 <= i < len(self._dc_presets)):
+            return
+        _, key, index, protect, rms = self._dc_presets[i]
+        for widget, value in (
+            (self.dc_key, max(-24, min(24, key))),
+            (self.dc_index, index),
+            (self.dc_protect, protect),
+            (self.dc_rms, rms),
+        ):
+            widget.setValue(value)
+
+    def _use_virtual_mic(self):
+        from .voice_changer import find_virtual_mic
+
+        name = find_virtual_mic()
+        if not name:
+            QMessageBox.information(
+                self, "没有找到虚拟麦克风",
+                "本机没有 VB-CABLE。运行安装程序时勾选「安装 VB-CABLE 虚拟声卡」，"
+                "装完在 Windows 声音设置里能看到 CABLE Input / CABLE Output。",
+            )
+            return
+        idx = self.talk_out.findData(name)
+        if idx >= 0:
+            self.talk_out.setCurrentIndex(idx)
+        QMessageBox.information(
+            self, "已切到虚拟麦克风",
+            f"输出设备 → {name}\n\n"
+            "接下来在游戏 / 微信 / 会议里把「麦克风」选成 CABLE Output，"
+            "对方就只会听到变声后的声音。",
+        )
 
     def _pick_game_roi(self):
         """对话框是模态的，先把模态关掉再让全屏框选层能接鼠标。"""
@@ -1099,7 +1501,6 @@ class SettingsDialog(QDialog):
     # ---------- 结果 ----------
     def result_cfg(self) -> dict:
         cfg = dict(self.cfg)
-        from .hotword import parse_hotwords_text
         cfg.update(
             {
                 "engine": self.engine_box.currentData(),
@@ -1115,6 +1516,22 @@ class SettingsDialog(QDialog):
                 "hotkey_clipboard": self.hot_clip.combo() or "ctrl+alt+c",
                 "hotkey_show_hide": self.hot_toggle.combo() or "ctrl+alt+h",
                 "hotkey_speech": self.hot_speech.combo() or "shift+t",
+        "hotkey_talk": self.hot_talk.combo() or "ctrl+alt+t",
+        "talk_output_device": self.talk_out.currentData() or "",
+            "talk_mode": self.talk_mode.currentData() or "translate",
+        "talk_translate": self.talk_translate.isChecked(),
+        "talk_target_lang": self.talk_lang.currentData() or "auto",
+        "talk_denoise": self.talk_denoise.currentData() or "light",
+        "talk_voice_id": self.talk_voice.currentData() or "",
+        "talk_mic_device": self.dc_mic.currentData() or "",
+        "direct_source": self.dc_source.currentData() or "mic",
+        "dc_f0_key": int(self.dc_key.value()),
+        "dc_f0_method": self.dc_method.currentData() or "harvest",
+        "dc_index_rate": round(self.dc_index.value() / 100.0, 2),
+        "dc_protect": round(self.dc_protect.value() / 100.0, 2),
+        "dc_rms_mix": round(self.dc_rms.value() / 100.0, 2),
+        "dc_window_ms": int(self.dc_win.value()),
+        "dc_hop_ms": int(self.dc_hop.value()),
                 "whisper_model": self.whisper.currentData(),
                 "overlay_opacity": round(self.opacity.value(), 2),
                 "font_size": int(self.font_size.value()),

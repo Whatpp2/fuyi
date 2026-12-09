@@ -17,7 +17,7 @@ try:
 except Exception:  # 极少数环境无该模块
     kb = None
 
-from . import capture, config, engine, ocr, speech
+from . import capture, config, engine, ocr, speech, talk
 from .game import GameMode
 from .game_fixer import GameFixer
 from .game_fixer_ui import GameFixerDialog
@@ -73,7 +73,8 @@ def make_icon() -> QIcon:
 
 
 class Fuyi(QObject):
-    sigResult = Signal(str, str, str)  # 原文, 译文, 状态
+    sigResult = Signal(str, str, str)
+    sigPartial = Signal(str, str)  # 原文, 译文, 状态
     sigError = Signal(str)
     sigSpeechError = Signal(str)
     hkCapture = Signal()
@@ -82,6 +83,7 @@ class Fuyi(QObject):
     hkSpeech = Signal()
     hkGame = Signal()
     hkSubtitle = Signal()
+    hkTalk = Signal()
     hkCancel = Signal()
 
     def __init__(self, app: QApplication):
@@ -107,6 +109,11 @@ class Fuyi(QObject):
         self.subtitle_window.pause_clicked.connect(self._on_subtitle_pause)
         self.subtitle_window.clear_clicked.connect(self._on_subtitle_clear)
         self.subtitle_window.close_clicked.connect(self._on_subtitle_close)
+        self.talk = talk.TalkTranslator(self.cfg)
+        self.talk.result.connect(self._on_talk_result)
+        self.talk.status.connect(self._on_talk_status)
+        self.talk.failed.connect(self._on_speech_error)
+        self.direct = None  # 直通变声（低延迟，只改音色）
         self.game = GameMode(self.cfg)
         self.game.sigError.connect(self._on_game_error)
         self.game.sigHint.connect(self._on_game_hint)
@@ -115,6 +122,7 @@ class Fuyi(QObject):
         self.fixer = GameFixer(config.data_dir() / "game_fixer")
 
         self.sigResult.connect(self._on_result)
+        self.sigPartial.connect(self.overlay.show_partial)
         self.sigError.connect(self._on_error)
         self.sigSpeechError.connect(self._on_speech_error)
         self.hkCapture.connect(self.start_capture)
@@ -123,6 +131,7 @@ class Fuyi(QObject):
         self.hkSpeech.connect(self.toggle_speech)
         self.hkSubtitle.connect(self.toggle_subtitle)
         self.hkGame.connect(self.toggle_game)
+        self.hkTalk.connect(self.toggle_talk)
         self.hkCancel.connect(self._on_cancel_hotkey)
         self.overlay.speechRequested.connect(self.toggle_speech)
         self.overlay.captureRequested.connect(self.start_capture)
@@ -140,6 +149,17 @@ class Fuyi(QObject):
         # 选了 RVC 音色时，后台先把模型加载 + 预热好，避免第一句要等 10 秒
         if str(self.cfg.get("voice_id") or "").startswith("rvc:"):
             QTimer.singleShot(2500, self._prewarm_rvc)
+
+        # OCR 引擎也后台预热：第一次框选不再额外等模型加载（约 0.5-1s）
+        def _warm_ocr():
+            try:
+                from . import ocr
+
+                ocr.warmup()
+            except Exception:
+                pass
+
+        threading.Thread(target=_warm_ocr, daemon=True).start()
 
     def _prewarm_rvc(self):
         name = str(self.cfg.get("voice_id") or "")[4:]
@@ -191,6 +211,8 @@ class Fuyi(QObject):
         menu.addAction("翻译剪贴板").triggered.connect(self.translate_clipboard)
         self.act_speech = menu.addAction("语音翻译")
         self.act_speech.triggered.connect(self.toggle_speech)
+        self.act_talk = menu.addAction("对讲变声（中↔英）")
+        self.act_talk.triggered.connect(self.toggle_talk)
         self.act_subtitle = menu.addAction("实时字幕")
         self.act_subtitle.triggered.connect(self.toggle_subtitle)
         menu.addSeparator()
@@ -366,6 +388,10 @@ class Fuyi(QObject):
                 QSystemTrayIcon.Information,
                 4000,
             )
+            try:
+                self.talk.cfg = dict(self.cfg)
+            except Exception:  # noqa: BLE001
+                log.debug("同步对讲配置失败", exc_info=True)
             if was_running:
                 self.game.start()
                 self._sync_game_text(True)
@@ -383,13 +409,17 @@ class Fuyi(QObject):
         sel.activateWindow()
 
     def _on_cancel_hotkey(self):
-        """全局 Esc：取消正在框选的截图 / 字幕区域。"""
-        for sel in (self._selector, self._game_selector):
-            if sel is not None and sel.isVisible():
+        """全局 Esc：关掉所有还活着的框选遮罩（包括引用丢失的孤儿窗口）。"""
+        from PySide6.QtWidgets import QApplication
+
+        for w in QApplication.topLevelWidgets():
+            if isinstance(w, RegionSelector) and w.isVisible():
                 try:
-                    sel._finish(None)
+                    w.cancel()
                 except Exception:
                     log.exception("Esc 取消框选失败")
+        self._selector = None
+        self._game_selector = None
 
     def _on_tray_activated(self, reason):
         if reason == QSystemTrayIcon.DoubleClick:
@@ -413,6 +443,7 @@ class Fuyi(QObject):
             (cfg.get("hotkey_show_hide") or "ctrl+alt+h", self.hkToggle),
             (cfg.get("game_hotkey") or "f8", self.hkGame),
             (cfg.get("hotkey_subtitle") or "ctrl+alt+d", self.hkSubtitle),
+            (cfg.get("hotkey_talk") or "ctrl+alt+t", self.hkTalk),
         ]
         failed = []
         for combo, sig in pairs:
@@ -527,6 +558,15 @@ class Fuyi(QObject):
         self.overlay.show_note("已停止朗读（原文 / 译文的声音都停了）")
 
     def start_capture(self):
+        # 万一上次框选异常残留了遮罩，先全部收掉，避免「新的点不动、旧的关不掉」
+        from PySide6.QtWidgets import QApplication
+
+        for w in QApplication.topLevelWidgets():
+            if isinstance(w, RegionSelector) and w.isVisible():
+                try:
+                    w.cancel()
+                except Exception:
+                    pass
         if self._busy:
             self.overlay.show_progress("还在处理上一条…", "稍等")
             return
@@ -563,7 +603,7 @@ class Fuyi(QObject):
 
     def _on_region(self, rect):
         self._selector = None
-        QTimer.singleShot(160, lambda: self._grab_and_translate(rect))
+        QTimer.singleShot(60, lambda: self._grab_and_translate(rect))
 
     def _grab_and_translate(self, rect):
         if self._busy:
@@ -593,11 +633,110 @@ class Fuyi(QObject):
         self._pipeline(text=text)
 
     # ---------- 语音翻译 ----------
+    # ---------- 对讲变声（中↔英） ----------
+    def _direct_running(self) -> bool:
+        return self.direct is not None and getattr(self.direct, "_running", False)
+
+    def toggle_talk(self):
+        direct_mode = (self.cfg.get("talk_mode") or "translate") == "direct"
+        try:
+            if direct_mode:
+                if self._direct_running():
+                    self.direct.stop()
+                    self.direct = None
+                else:
+                    if self.recorder.recording:
+                        self.recorder.stop()
+                        self._sync_speech_text(False)
+                        self.overlay.set_speech_recording(False)
+                        log.info("直通变声开启，已停掉语音翻译")
+                    if self.talk.is_running():
+                        self.talk.stop()
+                    from .voice_changer import RealtimeChanger
+
+                    try:
+                        from . import components
+
+                        if not components.vbcable_installed():
+                            self.tray.showMessage(
+                                "浮译",
+                                "没装虚拟声卡：变声现在只能自己听到。设置 → 下载设置区 → 安装 VB-CABLE，装完一键配置。",
+                                self.tray.icon(), 6000,
+                            )
+                    except Exception:
+                        pass
+                    self.direct = RealtimeChanger(
+                        self.cfg, on_status=self._on_talk_status,
+                        on_error=lambda m: self.sigError.emit(m),
+                    )
+                    self.direct.start()
+            elif self.talk.is_running():
+                self.talk.stop()
+            else:
+                # 麦克风是独占资源：先停掉正在进行的语音翻译录音，避免两边抢设备
+                if self.recorder.recording:
+                    self.recorder.stop()
+                    self._sync_speech_text(False)
+                    self.overlay.set_speech_recording(False)
+                    self.overlay.show_note("已停掉语音翻译，开始对讲变声")
+                if self._direct_running():
+                    self.direct.stop()
+                    self.direct = None
+                self.talk.cfg = dict(self.cfg)
+                self.talk.start()
+        except Exception as e:
+            log.exception("变声器启动失败")
+            if direct_mode:
+                try:
+                    self.tray.showMessage("浮译", f"变声器启动失败：{e}", self.tray.icon(), 4000)
+                except Exception:
+                    pass
+            else:
+                self.sigError.emit(f"对讲变声启动失败：{e}")
+        self._sync_talk_text()
+
+    def _sync_talk_text(self):
+        act = getattr(self, "act_talk", None)
+        if act is not None:
+            running = self.talk.is_running() or self._direct_running()
+            direct = (self.cfg.get("talk_mode") or "translate") == "direct"
+            act.setText("关闭" + ("直通变声" if direct else "对讲变声") if running
+                        else ("直通变声（低延迟变声）" if direct else "对讲变声（中↔英）"))
+
+    def _talk_is_direct(self) -> bool:
+        return (self.cfg.get("talk_mode") or "translate") == "direct"
+
+    def _on_talk_status(self, msg: str):
+        log.info("%s", msg)
+        if self._talk_is_direct():
+            # 变声器是「挂后台」的功能：只更新托盘提示，不弹悬浮窗打扰
+            try:
+                self.tray.setToolTip(f"浮译 · {msg}")
+            except Exception:
+                pass
+            return
+        if self.overlay.isVisible():
+            self.overlay.show_note(msg)
+        else:
+            self.overlay.show_hint(msg)
+
+    def _on_talk_result(self, src: str, dst: str):
+        if self.cfg.get("talk_show_subtitle", True):
+            self.overlay.show_result(src, dst, "对讲变声")
+
     def toggle_speech(self):
         if self._speech_busy:
             self.overlay.show_progress("还在识别上一条语音…", "稍等")
             return
         if not self.recorder.recording:
+            # 对讲变声也在占用麦克风，先把它停掉
+            if self.talk.is_running():
+                self.talk.stop()
+            if self._direct_running():
+                self.direct.stop()
+                self.direct = None
+                self._sync_talk_text()
+                log.info("语音翻译开始，先停掉对讲变声")
             source = self.cfg.get("audio_source", "both")
             try:
                 self.recorder.start(source)
@@ -851,6 +990,7 @@ class Fuyi(QObject):
                 if not src:
                     self.sigError.emit("没有识别到文字，换一块区域再试")
                     return
+                self.sigPartial.emit(src, "识别完成，翻译中…")
                 out, used = engine.translate_info(src, cfg)
                 self.sigResult.emit(src, out, used)
             except Exception as e:
@@ -893,6 +1033,20 @@ class Fuyi(QObject):
             return
         self.cfg = config.load_settings()
         self.overlay.reload(self.cfg)
+        # 直通变声正在跑：参数热更新，改完立刻生效（不用重开变声器）
+        if self._direct_running():
+            info = self.direct.reload(self.cfg)
+            if info.get("voice_changed"):
+                self.direct.stop()
+                self.direct = None
+                self.overlay.show_note("音色变了：按 Ctrl+. 重新开启变声")
+            elif (self.cfg.get("talk_mode") or "translate") != "direct":
+                self.direct.stop()
+                self.direct = None
+                self.overlay.show_note("已切到对讲变声模式，直通变声已停")
+            else:
+                self.overlay.show_note("变声参数已更新（立即生效）")
+            log.info("直通变声参数热更新：%s", info)
         if old_cfg.get("device") != self.cfg.get("device"):
             # 运算设备改了：丢掉旧 RVC 引擎，下次朗读按新设备重建
             try:
@@ -923,6 +1077,14 @@ class Fuyi(QObject):
         self._sync_speech_text()
 
     def quit(self):
+        try:
+            if getattr(self, "talk", None) is not None:
+                self.talk.stop()
+            if getattr(self, "direct", None) is not None:
+                self.direct.stop()
+                self.direct = None
+        except Exception:  # noqa: BLE001
+            log.debug("退出时停止对讲失败", exc_info=True)
         for fn in (self.game.stop, self.overlay.tts.stop, self.subtitle_recorder.stop):
             try:
                 fn()

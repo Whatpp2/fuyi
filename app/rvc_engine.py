@@ -95,6 +95,20 @@ def _ascii_copy(path: Path) -> Path:
     return dst
 
 
+_LOAD_LOCK = threading.Lock()   # 同一时刻只允许一个线程加载模型（避免 import / 显存竞争）
+_SHARED: "RvcEngine | None" = None
+_SHARED_LOCK = threading.Lock()
+
+
+def shared_engine(device: str = "auto") -> "RvcEngine":
+    """进程内共用同一个 RvcEngine：朗读、直通变声、预热都复用它，避免重复加载。"""
+    global _SHARED
+    with _SHARED_LOCK:
+        if _SHARED is None or _SHARED.pref != device:
+            _SHARED = RvcEngine(device)
+        return _SHARED
+
+
 class RvcEngine:
     """加载一个 RVC .pth（+ 可选 .index）并做音频转换。"""
 
@@ -124,19 +138,22 @@ class RvcEngine:
         key = (str(pth), str(index or ""))
         if self._loaded == key and self._vc is not None:
             return
-        from rvc_src.configs.config import Config
-        from rvc_src.modules.vc.modules import VC
+        with _LOAD_LOCK:
+            if self._loaded == key and self._vc is not None:  # 等锁期间别人已经加载好了
+                return
+            from rvc_src.configs.config import Config
+            from rvc_src.modules.vc.modules import VC
 
-        cfg = Config(str(self._lib_dir), self.device)
-        if not self.is_half:
-            cfg.is_half = False  # 显存 < 4 GB 的卡用 fp32，避免半精度 OOM
-        vc = VC(str(self._lib_dir), cfg)
-        t0 = time.time()
-        vc.get_vc(str(pth), "v2")
-        self._vc = vc
-        self._loaded = key
-        self.last_error = ""
-        self.load_seconds = round(time.time() - t0, 3)
+            cfg = Config(str(self._lib_dir), self.device)
+            if not self.is_half:
+                cfg.is_half = False  # 显存 < 4 GB 的卡用 fp32，避免半精度 OOM
+            vc = VC(str(self._lib_dir), cfg)
+            t0 = time.time()
+            vc.get_vc(str(pth), "v2")
+            self._vc = vc
+            self._loaded = key
+            self.last_error = ""
+            self.load_seconds = round(time.time() - t0, 3)
         self._warmup()
 
     def _warmup(self) -> None:

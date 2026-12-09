@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QPoint, QRect, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPen
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QPushButton, QWidget
 
 
 class RegionSelector(QWidget):
@@ -11,6 +11,7 @@ class RegionSelector(QWidget):
 
     regionSelected = Signal(QRect)
     cancelled = Signal()
+    _live: set = set()  # 活着的遮罩，供 Esc 兜底统一关闭
 
     def __init__(self, mask_opacity: float = 0.45):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
@@ -25,6 +26,17 @@ class RegionSelector(QWidget):
         self._cur: QPoint | None = None
         self._geo = geo
         self._done = False
+
+        # 鼠标也能取消：键盘钩子失效时还有这条路（用户反馈「无法退出框选」）
+        self._btn_cancel = QPushButton("✕ 取消（Esc）", self)
+        self._btn_cancel.setCursor(Qt.ArrowCursor)
+        self._btn_cancel.setStyleSheet(
+            "QPushButton{background:rgba(18,18,22,230);color:#fff;border:1px solid #3a3a44;"
+            "border-radius:6px;padding:6px 14px;font-size:13px;}"
+            "QPushButton:hover{background:#2a2a34;border-color:#4f46e5;}"
+        )
+        self._btn_cancel.clicked.connect(lambda: self._finish(None))
+        self._btn_cancel.adjustSize()
 
     # ---- 绘制 ----
     def paintEvent(self, _event):
@@ -68,6 +80,10 @@ class RegionSelector(QWidget):
     def showEvent(self, ev):
         """全屏遮罩打开后顺手抢一次焦点；Esc 的兜底在 main 里用全局键盘钩子做。"""
         super().showEvent(ev)
+        RegionSelector._live.add(self)
+        if hasattr(self, "_btn_cancel"):
+            self._btn_cancel.move(max(8, self.width() - self._btn_cancel.width() - 24), 16)
+            self._btn_cancel.raise_()
         self.raise_()
         self.activateWindow()
         self.setFocus(Qt.ActiveWindowFocusReason)
@@ -110,12 +126,23 @@ class RegionSelector(QWidget):
         if ev.key() == Qt.Key_Escape:
             self._finish(None)
 
+    def cancel(self):
+        """外部（Esc / 托盘 / 关窗）调用：取消并关闭。"""
+        self._finish(None)
+
     def _finish(self, rect: QRect | None):
         if self._done:
             return
         self._done = True
-        if rect is not None:
-            self.regionSelected.emit(rect)
-        else:
-            self.cancelled.emit()
-        self.close()
+        try:
+            if rect is not None:
+                self.regionSelected.emit(rect)
+            else:
+                self.cancelled.emit()
+        finally:
+            # 关键：槽函数里抛异常也不能把全屏遮罩留在屏幕上（否则整屏变砖、点哪儿都没反应）
+            try:
+                RegionSelector._live.discard(self)
+            except Exception:
+                pass
+            self.close()

@@ -17,35 +17,63 @@ DEFAULTS = {
     "openai_model": "deepseek-chat",
     # 界面
     "overlay_opacity": 0.95,
-    "font_size": 22,
+    "font_size": 14,
     "auto_hide_seconds": 0,      # 0 = 一直显示，直到点关闭
     # 热键
-    "hotkey_capture": "ctrl+alt+q",
-    "hotkey_clipboard": "ctrl+alt+c",
-    "hotkey_show_hide": "ctrl+alt+h",
-    "hotkey_speech": "shift+t",
+    "hotkey_capture": "ctrl+f",
+    "hotkey_clipboard": "ctrl+h",
+    "hotkey_show_hide": "ctrl+g",
+    "hotkey_speech": "ctrl+.",
     "hotkey_subtitle": "ctrl+alt+d",
+    "hotkey_talk": "ctrl+alt+t",
+    "talk_output_device": "",
+    "talk_voice_id": "",
+    "talk_show_subtitle": True,
+    "talk_whisper": "",
+    "talk_translate": True,
+    "talk_target_lang": "auto",
+    "talk_denoise": "light",
+    "talk_vad_rms": 0.012,
+    "talk_silence_ms": 700,
+    "talk_min_ms": 600,
+    "talk_mode": "translate",        # translate=对讲变声（翻译后变声） / direct=直通变声（低延迟，只改音色）
+    # 直通变声器（独立设置）
+    "dc_window_ms": 900,
+    "dc_hop_ms": 450,
+    # 热词表与「译后替换」：缺省空表，老配置里的 hotwords_before/after 仍然兼容
+    "hotwords": {},
+    "hotwords_before": {},
+    "hotwords_after": {},
+    "talk_mic_device": "",          # 直通变声用的麦克风（空=系统默认）
+    "direct_source": "mic",          # 直通变声声音来源：mic / system / both
+    "dc_f0_key": 0,                  # 变声器独立变调（半音）
+    "dc_f0_method": "harvest",       # 变声器独立音高算法
+    "dc_index_rate": 0.75,           # 变声器独立检索比例
+    "dc_protect": 0.33,              # 变声器独立音色保护
+    "dc_rms_mix": 1.0,               # 变声器独立响度混合
+    "direct_window_ms": 900,         # 直通变声：每次送进 RVC 的窗口长度
+    "direct_hop_ms": 450,            # 直通变声：窗口前进步长（越小越连贯、推理越频繁）
     # 朗读
     "tts": True,
-    "voice_id": "edge:auto",     # edge:auto = 按语言自动选云端语音
-    "tts_mode": "cloud",         # cloud=云端 edge 合成；local=本地 Piper（离线）
+    "voice_id": "rvc:ys_funingna3",  # 默认用它调好的 RVC 声线；没有模型时自动回退云端
+    "tts_mode": "local",         # local=本地 Piper 合成（离线）；cloud=云端 edge
     "auto_speak": False,         # 翻译完自动朗读译文
     "output_device": "",         # 朗读输出设备；空 = 跟随系统默认
     "speak_rate": 0,             # 附加语速偏移（-50 ~ +50）
     # RVC 变声（选 rvc:xxx 声线时生效）
-    "rvc_f0_key": 0,             # 变调，半音
-    "rvc_f0_method": "harvest",  # harvest / crepe
-    "rvc_index_rate": 0.75,      # 检索比例 0~1
-    "rvc_protect": 0.33,         # 音色保护 0~0.5
-    "rvc_rms_mix": 1.0,          # 响度混合 0~1
+    "rvc_f0_key": 4,             # 变调，半音
+    "rvc_f0_method": "crepe",  # harvest 稳 / crepe 准（慢）
+    "rvc_index_rate": 0.65,      # 检索比例 0~1
+    "rvc_protect": 0.41,         # 音色保护 0~0.5
+    "rvc_rms_mix": 0.93,          # 响度混合 0~1
     # 语音识别
-    "whisper_model": "base",     # tiny / base / small / medium
-    "audio_source": "both",      # mic / system / both
+    "whisper_model": "small",  # tiny / base / small / medium
+    "audio_source": "mic",       # mic / system / both
     "subtitle_history_max": 10,  # 实时字幕历史记录最大句数
     # 硬件加速：auto（有 NVIDIA 就用 GPU）/ cpu / cuda
     "device": "auto",
     # 截屏
-    "mask_opacity": 0.45,        # 框选时屏幕变暗程度 0~0.9
+    "mask_opacity": 0.04,        # 框选时屏幕变暗程度 0~0.9（4% 几乎不变暗）
     # 游戏实时翻译（galgame / 单机 3A；不注入，需无边框窗口化）
     "game_enabled": False,
     "game_hotkey": "f8",         # 开/关游戏贴字
@@ -54,19 +82,20 @@ DEFAULTS = {
     "game_out_roi": [0, 0, 0, 0],  # 译文显示区域（用户自己框选；为空则在原文区域附近贴）
     "game_font_px": 0,           # 译文字号（像素）；0 = 按文字区域高度自动
     "game_anchor": "below",      # below / above / left / right / cover
-    "game_size_ratio": 0.06,     # 字号系数（默认很小：约等于区域高度的 6%×0.3）
+    "game_size_ratio": 0.08,     # 字号系数（按区域高度的 8%×0.3 估算）
     "game_text_color": "#FFFFFF",
     "game_bg_alpha": 0.55,       # 译文背景黑底不透明度 0~1
     "game_opacity": 0.95,        # 译文整体不透明度
     "game_outline": True,        # 文字描边
     "game_font_family": "Microsoft YaHei UI",
-    "game_fps": 3,               # 抓帧频率 1~10
-    "game_only_foreground": True,
+    "game_bold": False,
+    "game_fps": 2,               # 抓帧频率 1~10
+    "game_only_foreground": False,
     "game_window_title": "",
     "game_auto_borderless": False,     # 仅作兼容保留：浮译不再自动按键改动游戏显示
     "game_target_lang": "zh-CN",
     "game_tts": False,          # 游戏模式出现新译文时自动朗读
-    "game_voice_id": "",        # 游戏朗读专用声音；空 = 跟朗读声音
+    "game_voice_id": "rvc:ys_funingna3",  # 游戏朗读专用声音；空 = 跟朗读声音
 }
 
 

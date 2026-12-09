@@ -201,6 +201,19 @@ class Overlay(QWidget):
         self._status.setText(message)
         self.show()
 
+    def show_partial(self, source: str, note: str = "翻译中…"):
+        """OCR 一出结果就先摆出来，译文位置显示「翻译中…」，减少等待感。"""
+        self._progress = True
+        self._src.setVisible(bool(source))
+        self._src.setText(source or "")
+        self._src.setToolTip(source or "")
+        self._dst.setVisible(True)
+        self._dst.setPlainText("翻译中…")
+        self._status.setText(note or "翻译中…")
+        self._place()
+        self.show()
+        self.raise_()
+
     def show_result(self, source: str, target: str, note: str = ""):
         self._progress = False
         self._src.setText(source if source else "")
@@ -292,7 +305,7 @@ class Overlay(QWidget):
         src_h = 0
         if self._src.text() and not self._src.isHidden():
             self._src.setFixedWidth(inner)
-            src_h = int(min(max(self._src.heightForWidth(inner), 18), 84))
+            src_h = int(min(max(self._src.heightForWidth(inner), 18), 150))
             self._src.setFixedHeight(src_h)
 
         bar_h = self._bar.sizeHint().height()

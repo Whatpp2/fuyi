@@ -125,7 +125,7 @@ def setup_cuda_dlls() -> None:
     from pathlib import Path
 
     try:
-        import nvidia  # noqa: F401
+        __import__("nvidia")  # 只为确认包存在
     except Exception:
         return
     try:

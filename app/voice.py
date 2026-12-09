@@ -71,6 +71,34 @@ PIPER_DOWNLOAD = {
     "en_US-lessac-medium": "en/en_US/lessac/medium/en_US-lessac-medium",
 }
 
+_PIPER_SYNTH_CACHE: dict[str, object] = {}
+
+
+def piper_synth(text: str, stem: str, out: Path) -> bool:
+    """用本地 Piper 音色把 text 合成到 out（wav）。音色没装则返回 False。"""
+    onnx = voices_dir() / f"{stem}.onnx"
+    if not onnx.exists():
+        return False
+    import wave
+
+    from piper_tts import PiperVoice
+
+    key = str(onnx)
+    v = _PIPER_SYNTH_CACHE.get(key)
+    if v is None:
+        cfg = onnx.with_suffix(".onnx.json")
+        kwargs = {}
+        edir = espeak_data_dir()
+        if edir:
+            kwargs["espeak_data_dir"] = edir
+        v = PiperVoice.load(str(onnx), config_path=str(cfg) if cfg.exists() else None, **kwargs)
+        _PIPER_SYNTH_CACHE[key] = v
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(out), "wb") as wf:
+        v.synthesize_wav(text, wf)
+    return True
+
+
 def _tts_tmp(name: str) -> Path:
     d = data_dir() / "tts"
     d.mkdir(parents=True, exist_ok=True)
@@ -80,29 +108,22 @@ def _tts_tmp(name: str) -> Path:
 _SPLIT_RE = re.compile(r"(?<=[。！？!?；;．\.])\s*")
 
 
-def split_sentences(text: str, soft_limit: int = 60) -> list[str]:
-    """按句切分，并把过短的句子合并，避免逐句请求过多。
+def split_sentences(text: str) -> list[str]:
+    """按句末标点切分，保留顺序；只把「…」「”」这类极短碎片并到上一句。
 
-    这是渐进播放的输入单位：一句合成 + 变声完成后就能先播这一句，
-    不必等整段话都变完。
+    之前会按 60 字合并，导致多句被拼成一块、朗读没有停顿。
     """
     text = (text or "").strip()
     if not text:
         return []
     parts = [p.strip() for p in _SPLIT_RE.split(text) if p and p.strip()]
     out: list[str] = []
-    buf = ""
     for p in parts:
-        if not buf:
-            buf = p
-        elif len(buf) + len(p) <= soft_limit:
-            buf += p
+        if out and len(p) <= 3:
+            out[-1] += p
         else:
-            out.append(buf)
-            buf = p
-    if buf:
-        out.append(buf)
-    return out
+            out.append(p)
+    return out or [text]
 
 
 def list_edge_voices() -> list[VoiceInfo]:
@@ -490,30 +511,49 @@ class TtsEngine(QObject):
 
     # ---------- 云端语音 ----------
     def _speak_edge(self, text: str, short_name: str):
-        # 每次用独立临时文件：连续朗读（自动朗读 + 点按钮）不会互相覆盖
-        path = _tts_tmp(f"edge_{uuid.uuid4().hex[:8]}.mp3")
+        """逐句合成：第一句好就先播，后面的排队；句子之间天然有停顿。"""
         rate = int(self.cfg.get("speak_rate", 0) or 0)
-        gen = self._seq
+        sents = split_sentences(text) or [text]
+        my_seq = self._seq
+
+        def synth(sent: str, out):
+            import edge_tts
+
+            async def run():
+                kwargs = {}
+                if rate:
+                    kwargs["rate"] = f"{max(-50, min(50, rate)):+d}%"
+                await edge_tts.Communicate(sent, short_name, **kwargs).save(str(out))
+
+            asyncio.run(run())
 
         def work():
-            try:
-                import edge_tts
-
-                async def run():
-                    kwargs = {}
-                    if rate:
-                        kwargs["rate"] = f"{max(-50, min(50, rate)):+d}%"
-                    await edge_tts.Communicate(text, short_name, **kwargs).save(str(path))
-
-                asyncio.run(run())
-            except Exception as e:
-                self.failed.emit(f"云端语音失败（已改用系统语音）：{e}")
-                self._sysRequested.emit(text)
-                return
-            if gen != self._seq:  # 播放前已被「停止」或新朗读取代
-                path.unlink(missing_ok=True)
-                return
-            self._fileReady.emit(str(path))
+            first = True
+            for sent in sents:
+                if self._seq != my_seq:
+                    return
+                out = _tts_tmp(f"edge_{uuid.uuid4().hex[:8]}.mp3")
+                try:
+                    synth(sent, out)
+                except Exception as e:
+                    out.unlink(missing_ok=True)
+                    if self._seq != my_seq:
+                        return
+                    self.failed.emit(f"云端语音失败（已改用系统语音）：{e}")
+                    self._sysRequested.emit(text)
+                    return
+                if self._seq != my_seq:
+                    out.unlink(missing_ok=True)
+                    return
+                self._queue_temp.append(str(out))
+                if first:
+                    self._queue_running = True
+                    self._queue_done = len(sents) == 1
+                    self._fileReady.emit(str(out))
+                    first = False
+                else:
+                    self._queue.append(str(out))
+            self._queue_done = True
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -562,23 +602,46 @@ class TtsEngine(QObject):
         self.progress.emit("本地音色下载完成，开始合成")
 
     def _speak_piper(self, text: str, stem: str):
-        path = _tts_tmp(f"piper_{stem}_{uuid.uuid4().hex[:6]}.wav")
-        gen = self._seq
+        """本地 Piper 也逐句合成，避免整段一口气读完。"""
+        sents = split_sentences(text) or [text]
+        my_seq = self._seq
+
+        def synth(sent: str, out):
+            voice = self._piper(stem)
+            with wave.open(str(out), "wb") as wf:
+                voice.synthesize_wav(sent, wf)
 
         def work():
+            first = True
             try:
                 self._ensure_piper(stem)
-                voice = self._piper(stem)
-                with wave.open(str(path), "wb") as wf:
-                    voice.synthesize_wav(text, wf)
             except Exception as e:
                 self.failed.emit(f"模型朗读失败（已改用系统语音）：{e}")
                 self._sysRequested.emit(text)
                 return
-            if gen != self._seq:
-                path.unlink(missing_ok=True)
-                return
-            self._fileReady.emit(str(path))
+            for sent in sents:
+                if self._seq != my_seq:
+                    return
+                out = _tts_tmp(f"piper_{stem}_{uuid.uuid4().hex[:6]}.wav")
+                try:
+                    synth(sent, out)
+                except Exception as e:
+                    out.unlink(missing_ok=True)
+                    self.failed.emit(f"模型朗读失败（已改用系统语音）：{e}")
+                    self._sysRequested.emit(text)
+                    return
+                if self._seq != my_seq:
+                    out.unlink(missing_ok=True)
+                    return
+                self._queue_temp.append(str(out))
+                if first:
+                    self._queue_running = True
+                    self._queue_done = len(sents) == 1
+                    self._fileReady.emit(str(out))
+                    first = False
+                else:
+                    self._queue.append(str(out))
+            self._queue_done = True
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -592,9 +655,9 @@ class TtsEngine(QObject):
         # 预热线程与首次朗读可能同时进来，必须只建一个（否则重复 load 模型，双份显存）
         with self._rvc_lock:
             if self._rvc_engine is None:
-                from .rvc_engine import RvcEngine
+                from .rvc_engine import shared_engine
 
-                self._rvc_engine = RvcEngine(self.cfg.get("device", "auto") or "auto")
+                self._rvc_engine = shared_engine(self.cfg.get("device", "auto") or "auto")
             return self._rvc_engine
 
     def _mode(self) -> str:
@@ -672,8 +735,9 @@ class TtsEngine(QObject):
         models = {m["name"]: m for m in scan_models(rvc_models_dir())}
         model = models.get(model_name)
         if model is None:
-            self.failed.emit(f"找不到 RVC 模型：{model_name}")
-            self._sysRequested.emit(text)
+            lang0 = text_lang(text)
+            self.failed.emit(f"找不到 RVC 模型 {model_name}，已改用云端音色")
+            self._speak_edge(text, AUTO_BY_LANG[lang0])
             return
         lang = text_lang(text)
         voice = AUTO_BY_LANG[lang]
@@ -702,6 +766,15 @@ class TtsEngine(QObject):
 
                 asyncio.run(run())
             t_s = time.time() - t_s
+            try:
+                import soundfile as _sf
+
+                _frames = _sf.info(str(base)).frames
+                if _frames < 1200:  # <0.075s：RVC 会因空数组崩「zero-size array」
+                    log.warning("跳过过短分句（%d 帧）：%r", _frames, sent[:20])
+                    return False
+            except Exception:
+                pass
             engine = self._rvc()
             t_l = time.time()
             engine.load(model["pth"], model["index"])
@@ -716,6 +789,7 @@ class TtsEngine(QObject):
                 "RVC 分句：底音=%s 合成 %.2fs 加载 %.2fs 变声 %.2fs（音频 %.2fs）",
                 base_kind, t_s, t_l, t_c, len(audio) / max(1, sr),
             )
+            return True
 
         def work():
             t_start = time.time()
@@ -728,7 +802,8 @@ class TtsEngine(QObject):
                     base = _tts_tmp(f"rvc_base_{uuid.uuid4().hex[:8]}.{ext}")
                     out = _tts_tmp(f"rvc_{model_name}_{uuid.uuid4().hex[:6]}.wav")
                     try:
-                        synth_and_convert(sent, base, out)
+                        if not synth_and_convert(sent, base, out):
+                            continue
                     finally:
                         try:
                             base.unlink(missing_ok=True)
@@ -738,7 +813,7 @@ class TtsEngine(QObject):
                         out.unlink(missing_ok=True)
                         return
                     self._queue_temp.append(str(out))
-                    if i == 0:
+                    if not first_latency:
                         first_latency.append(time.time() - t_start)
                         self._queue_running = True
                         self._queue_done = len(sents) == 1

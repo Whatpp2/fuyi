@@ -1,41 +1,51 @@
 """屏幕文字识别：RapidOCR（离线，模型随包安装）。"""
 from __future__ import annotations
 
+import hashlib
+import logging
+import time
+
 import numpy as np
 
 _engine = None
+_cache: dict = {}
+log = logging.getLogger("fuyi.ocr")
 
 
 def _get():
     global _engine
     if _engine is None:
+        import os
+
         from rapidocr_onnxruntime import RapidOCR
 
-        _engine = RapidOCR()
+        # 默认线程数偏保守，CPU 上多给几线程能明显快一点（16 核机上 1.27s -> 0.9s）
+        _engine = RapidOCR(intra_op_num_threads=max(2, min(8, os.cpu_count() or 4)))
     return _engine
 
 
 def _prepare(img: np.ndarray) -> np.ndarray:
-    """小区域先放大再识别；大区域先缩小，否则整屏 OCR 要 4~6 秒。
+    """按需缩放，别做无意义的放大。
 
-    实测（1920×1080）：原图 6.24 s、缩到 1200 宽约 1.8 s，识别结果基本不变。
+    实测（1920×1080）：整屏缩到 1200 宽约 1.8 s；760×200 的选择区域原本被放大到
+    1500 宽要 1.75 s，保持原尺寸后 ~0.5 s。只有「小字小图」才值得放大。
     """
     h, w = img.shape[:2]
     if w <= 0 or h <= 0:
         return img
-    if w > 1200:  # 大图降采样：字够大，缩小后依然可读，速度×3
+    if w > 1200:  # 大图降采样：字够大，缩小后依然可读
         import cv2
 
         scale = 1200.0 / w
         return cv2.resize(img, (1200, max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
-    scale = min(3.0, max(1.0, 1500.0 / w))
-    if scale <= 1.05:
-        return img
-    import cv2
+    if max(w, h) <= 420:  # 小区域/小字：放大 1.6~2.2 倍，检测更稳
+        import cv2
 
-    return cv2.resize(
-        img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_CUBIC
-    )
+        scale = min(2.2, max(1.6, 640.0 / max(w, 1)))
+        return cv2.resize(
+            img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_CUBIC
+        )
+    return img
 
 
 def _content_crop(img: np.ndarray, margin: int = 10) -> np.ndarray:
@@ -69,6 +79,11 @@ def ocr_image(img: np.ndarray, min_score: float = 0.3) -> str:
     """识别 BGR 图像，按阅读顺序返回纯文本（一行一段）。"""
     if img is None or getattr(img, "size", 0) == 0:
         return ""
+    key = hashlib.md5(img.tobytes()).hexdigest() + f"|{img.shape[1]}x{img.shape[0]}"
+    if key in _cache:  # 同一块区域重复点（很常见）直接用上次结果
+        log.info("OCR 命中缓存（%dx%d）", img.shape[1], img.shape[0])
+        return _cache[key]
+    t0 = time.time()
     img = _prepare(img)
     result, _ = _get()(img)
     if not result:
@@ -77,6 +92,7 @@ def ocr_image(img: np.ndarray, min_score: float = 0.3) -> str:
         if cropped is not img and cropped.size:
             result, _ = _get()(_prepare(cropped))
     if not result:
+        _remember(key, "")
         return ""
 
     rows = []
@@ -116,4 +132,22 @@ def ocr_image(img: np.ndarray, min_score: float = 0.3) -> str:
             cur_y = y
     if cur:
         lines.append(" ".join(t for _, t in sorted(cur)))
-    return "\n".join(lines)
+    text = "\n".join(lines)
+    log.info("OCR %.2fs（%dx%d，%d 段）", time.time() - t0, img.shape[1], img.shape[0], len(lines))
+    _remember(key, text)
+    return text
+
+
+def _remember(key: str, text: str) -> None:
+    if len(_cache) > 24:
+        _cache.clear()
+    _cache[key] = text
+
+
+def warmup() -> None:
+    """启动时后台调用：把 onnx 模型加载掉，首次框选省 ~0.5-1s。"""
+    try:
+        _get()
+        log.info("OCR 引擎预热完成")
+    except Exception as e:  # 预热失败不影响正常使用
+        log.warning("OCR 预热失败：%s", e)

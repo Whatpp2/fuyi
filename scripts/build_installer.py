@@ -63,6 +63,13 @@ def make_payload() -> Path:
                     continue
                 z.write(p, p.relative_to(ROOT))
                 n += 1
+        # 可选：随包携带的音色模型（bundled/rvc/<名字>/*.pth + *.index）
+        bundle = ROOT / "bundled"
+        if bundle.exists():
+            for p in bundle.rglob("*"):
+                if p.is_file() and not any(part in SKIP_DIRS for part in p.parts):
+                    z.write(p, p.relative_to(ROOT))
+                    n += 1
         for f in INCLUDE_FILES:
             p = ROOT / f
             if p.exists():
